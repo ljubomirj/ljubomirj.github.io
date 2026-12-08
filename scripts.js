@@ -806,13 +806,21 @@ async function sendMessage(currentHistoryToSend, inputElement, sendButton) {
         row.appendChild(widget);
         row.appendChild(panel);
 
-        // The LJ HPD signature <p> (now an HTML comment, internal accounting) anchors the row; matched via innerHTML.
-        const ps = document.querySelectorAll('p');
+        // A page may nominate a top anchor (`#lj-search-top`); the long archive does, so the
+        // widgets are not buried under ten thousand posts. Otherwise the LJ HPD signature <p>
+        // (now an HTML comment, internal accounting) anchors the row; matched via innerHTML.
+        const topAnchor = document.getElementById('lj-search-top');
         let footerP = null;
-        for (let i = ps.length - 1; i >= 0; i--) {
-            if (/LJ HPD/.test(ps[i].innerHTML)) { footerP = ps[i]; break; }
+        if (!topAnchor) {
+            const ps = document.querySelectorAll('p');
+            for (let i = ps.length - 1; i >= 0; i--) {
+                if (/LJ HPD/.test(ps[i].innerHTML)) { footerP = ps[i]; break; }
+            }
         }
-        if (footerP) {
+        if (topAnchor) {
+            topAnchor.appendChild(row);
+            row.classList.add('lj-search-top');
+        } else if (footerP) {
             footerP.parentNode.insertBefore(row, footerP);
             row.appendChild(footerP);
         } else {

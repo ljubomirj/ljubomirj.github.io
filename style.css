@@ -351,6 +351,21 @@ button:hover {
     position: relative;
 }
 
+/* A long page (twitter-history) puts the widgets at the top via #lj-search-top. There the
+   results panels must open downwards — at the footer they open upwards into the page — and
+   the row needs breathing room underneath. */
+.lj-footer-row.lj-search-top {
+    margin-top: 4px;
+    margin-bottom: 32px;
+}
+
+.lj-footer-row.lj-search-top #lj-search-results,
+.lj-footer-row.lj-search-top #lj-semantic-results {
+    top: 100%;
+    bottom: auto;
+    margin-top: 6px;
+}
+
 .lj-search {
     /* button + input on the first row, the scope/mode radios on a second row
        left-aligned with the input (grid column 2) — see .lj-search-options */
