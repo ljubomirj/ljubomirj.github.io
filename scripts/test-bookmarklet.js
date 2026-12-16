@@ -46,13 +46,22 @@ const timeLink = (handle, id) => `
  * timestamp link at the original author, like X does. */
 const tweet = ({ id, handle = 'ljupc0', name = 'LJ', text, permalinkHandle, replyingTo, quote, pinned }) => {
   const permalink = timeLink(permalinkHandle || handle, id);
+  const quoteBody = `
+          ${header(quote?.name || '', quote?.handle || '')}
+          <div data-testid="tweetText"><span lang="en">${quote?.text || ''}</span></div>`;
+  /* anchorless mirrors current X: the quote card is a div[role=link] with no
+   * <a href>; the target URL only exists in React props (injected below). */
   const quoteHtml = quote
-    ? `
+    ? quote.anchorless
+      ? `
+    <div role="link" tabindex="0" class="js-quote-card" data-quote-url="https://twitter.com/${quote.handle}/status/${quote.id}">
+      <div data-testid="tweet">${quoteBody}
+      </div>
+    </div>`
+      : `
     <div data-testid="quoteTweet">
       <a role="link" href="https://x.com/${quote.handle}/status/${quote.id}">
-        <div data-testid="tweet">
-          ${header(quote.name, quote.handle)}
-          <div data-testid="tweetText"><span lang="en">${quote.text}</span></div>
+        <div data-testid="tweet">${quoteBody}
         </div>
       </a>
     </div>`
@@ -110,6 +119,21 @@ const PAGE_HTML = `<!DOCTYPE html><html><head><title>Search / X</title></head><b
           text: 'my quote take',
           quote: { handle: 'quotedguy', name: 'Quoted Person', id: '777', text: 'quoted text' },
         })}
+        ${tweet({
+          id: '901',
+          text: 'my quote of an anchorless card',
+          quote: {
+            handle: 'quotedguy',
+            name: 'Quoted Person',
+            id: '902',
+            anchorless: true,
+            text: 'quoted text with <span class="js-quote-url-span" dir="ltr"><span aria-hidden="true">https://</span>example.com/lo<span aria-hidden="true">ng/target</span><span aria-hidden="true">…</span></span> end',
+          },
+        })}
+        ${tweet({
+          id: '903',
+          text: 'external link <a class="js-tco-link" href="https://t.co/abc123">https://example.com/a/very/long/pa…</a> end',
+        })}
         ${repostCell({
           banner: 'You reposted',
           articleHandle: 'ljupc0',
@@ -158,6 +182,35 @@ const runBookmarklet = async (file) => {
   window.URL.createObjectURL = () => 'blob:test';
   window.URL.revokeObjectURL = () => {};
 
+  /* Fake React fibers matching current X: quote cards expose link.pathname,
+   * and t.co/rich-text links expose part.expandedUrl / hoverLabel.label. */
+  const fakeFiber = (props) => ({ memoizedProps: {}, return: { memoizedProps: props, return: null } });
+  for (const card of window.document.querySelectorAll('.js-quote-card')) {
+    card.__reactFiber$test = fakeFiber({
+      link: { pathname: card.getAttribute('data-quote-url'), anchorless: true },
+    });
+  }
+  for (const a of window.document.querySelectorAll('.js-tco-link')) {
+    a.__reactFiber$test = fakeFiber({
+      hoverLabel: { label: 'https://example.com/a/very/long/path?x=1' },
+      part: {
+        url: 'https://t.co/abc123',
+        displayUrl: 'example.com/a/very/long/pa…',
+        expandedUrl: 'https://example.com/a/very/long/path?x=1',
+      },
+    });
+  }
+  for (const span of window.document.querySelectorAll('.js-quote-url-span')) {
+    span.__reactFiber$test = fakeFiber({
+      hoverLabel: { label: 'https://example.com/long/target' },
+      part: {
+        url: 'https://t.co/def456',
+        displayUrl: 'example.com/long/ta…',
+        expandedUrl: 'https://example.com/long/target',
+      },
+    });
+  }
+
   window.eval(body);
 
   /* Wait for the final overlay textarea (appended near the very end). */
@@ -184,6 +237,9 @@ const check = (output, alerts, file) => {
     ['pinned own post kept ("Pinned" is not a repost)', '/ljupc0/status/888'],
     ['own quote post kept', '/ljupc0/status/666'],
     ['quote link preserved (46e6e79 regression)', 'https://x.com/quotedguy/status/777'],
+    ['anchorless quote card link recovered from React props', 'https://x.com/quotedguy/status/902'],
+    ['external t.co link expanded from React props', 'https://example.com/a/very/long/path?x=1'],
+    ['link inside quoted tweet recovered in full', 'https://example.com/long/target'],
   ];
   const mustNotContain = [
     ['repost banner outside article, original-author permalink', '/otherguy/status/333'],

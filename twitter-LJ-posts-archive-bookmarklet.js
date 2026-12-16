@@ -204,11 +204,116 @@ javascript:(async () => {
 
   const isMentionText = (value) => /^[@＠][A-Za-z0-9_]{1,15}$/.test((value || '').trim());
 
+  /* X now renders many links as anchorless rich-text spans (not <a href>):
+     the quote card itself is a div[role=link] with no href, and links inside
+     a quoted tweet are plain spans whose visible URL is split across
+     aria-hidden chunks.  The React fiber still carries the real target in
+     memoizedProps (link.pathname for the quote card, part.expandedUrl /
+     hoverLabel.label for text links), so read that when available and keep
+     the DOM fallbacks for older markup and the jsdom tests. */
+  const canonicalStatusUrl = (value) => {
+    if (!value) return '';
+    try {
+      const url = new URL(String(value).trim(), location.href);
+      if (!/^(x|twitter)\.com$/i.test(url.hostname)) return '';
+      const withHandle = url.pathname.match(/^\/([^/]+)\/status\/(\d+)(?:\/|$)/);
+      if (withHandle) {
+        return `https://x.com/${withHandle[1]}/status/${withHandle[2]}`;
+      }
+      const bare = url.pathname.match(/\/status\/(\d+)(?:\/|$)/);
+      if (bare) return `https://x.com/i/status/${bare[1]}`;
+    } catch {
+      /* ignore malformed URL */
+    }
+    return '';
+  };
+
+  const getReactFibers = (el) => {
+    const fibers = [];
+    if (!el) return fibers;
+    try {
+      for (const key of Object.keys(el)) {
+        if (
+          (key.startsWith('__reactFiber$') || key.startsWith('__reactInternalInstance$')) &&
+          el[key]
+        ) {
+          fibers.push(el[key]);
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+    return fibers;
+  };
+
+  const walkReactProps = (el, visitor, maxHops = 24) => {
+    for (const start of getReactFibers(el)) {
+      let fiber = start;
+      for (let hops = 0; fiber && hops < maxHops; hops++) {
+        const props = fiber.memoizedProps;
+        if (props && typeof props === 'object') {
+          const found = visitor(props);
+          if (found) return found;
+        }
+        fiber = fiber.return;
+      }
+    }
+    return null;
+  };
+
+  const findReactExpandedUrl = (el) =>
+    walkReactProps(el, (props) => {
+      const part = props.part;
+      if (part && typeof part === 'object' && typeof part.expandedUrl === 'string') {
+        const url = normalizeUrl(part.expandedUrl);
+        if (url) return url;
+      }
+      const hover = props.hoverLabel;
+      if (hover && typeof hover === 'object' && typeof hover.label === 'string') {
+        const url = normalizeUrl(hover.label);
+        if (url) return url;
+      }
+      return null;
+    });
+
+  const findReactLinkPath = (el) =>
+    walkReactProps(
+      el,
+      (props) => {
+        const link = props.link;
+        if (!link) return null;
+        const raw = typeof link === 'string' ? link : link.pathname || link.href || '';
+        return canonicalStatusUrl(raw);
+      },
+      12
+    );
+
+  const findReactQuotedPermalink = (el) =>
+    walkReactProps(el, (props) => {
+      const permalink = props.quoted_status_permalink;
+      if (permalink && typeof permalink === 'object' && typeof permalink.expanded === 'string') {
+        const url = canonicalStatusUrl(permalink.expanded);
+        if (url) return url;
+      }
+      const quoting = props.quotingTweet || props.tweet;
+      if (quoting && typeof quoting === 'object') {
+        const qp = quoting.quoted_status_permalink;
+        if (qp && typeof qp === 'object' && typeof qp.expanded === 'string') {
+          const url = canonicalStatusUrl(qp.expanded);
+          if (url) return url;
+        }
+      }
+      return null;
+    });
+
   const pickAnchorText = (anchor) => {
     const rawVisibleText = (anchor.textContent || '').trim();
     const visibleText = rawVisibleText.replace(/\u2026/g, '').trim();
     if (isMentionText(visibleText)) return visibleText;
     if (/^(#|＃)\S+/.test(visibleText) || /^\$\w+/.test(visibleText)) return visibleText;
+
+    const fiberExpandedUrl = findReactExpandedUrl(anchor);
+    if (fiberExpandedUrl) return fiberExpandedUrl;
 
     const candidates = [
       anchor.getAttribute('title'),
@@ -252,13 +357,19 @@ javascript:(async () => {
     const el = /** @type {HTMLElement} */ (node);
     const tag = el.tagName;
 
-    if (el.getAttribute('aria-hidden') === 'true' && tag !== 'IMG') return '';
     if (tag === 'BR') return '\n';
     if (tag === 'IMG') {
       const alt = el.getAttribute('alt') || '';
       return alt && alt !== 'Image' ? alt : '';
     }
     if (tag === 'A') return pickAnchorText(/** @type {HTMLAnchorElement} */ (el));
+
+    /* Anchorless link inside a quoted tweet: emit the full expanded URL once
+       at its wrapper span, before walking its aria-hidden display chunks.
+       Note: do not drop aria-hidden text nodes here — X uses them for the
+       visible pieces of URLs (e.g. "https://", the path tail, ellipsis). */
+    const fiberExpandedUrl = findReactExpandedUrl(el);
+    if (fiberExpandedUrl) return fiberExpandedUrl;
 
     let text = '';
     for (const child of el.childNodes) {
@@ -271,21 +382,65 @@ javascript:(async () => {
 
   // Find the quoted tweet's status URL inside an article (if any)
   const findQuotedTweetUrl = (article) => {
-    const anchors = Array.from(article.querySelectorAll('a[href*="/status/"]'));
-    // Find the main tweet's timestamp link to exclude it
+    // Locate the quote card(s): the container around each quoted tweetText.
+    const quoteCards = new Set();
+    for (const block of article.querySelectorAll('div[data-testid="tweetText"]')) {
+      if (!isInsideQuote(block)) continue;
+      let node = block.parentElement;
+      while (node && node !== article) {
+        const testid = node.getAttribute && node.getAttribute('data-testid');
+        const role = node.getAttribute && node.getAttribute('role');
+        if (testid === 'quoteTweet') {
+          quoteCards.add(node);
+          break;
+        }
+        if (role === 'link' && node.querySelector('[data-testid="User-Name"]')) {
+          quoteCards.add(node);
+          break;
+        }
+        node = node.parentElement;
+      }
+    }
+
+    const urlFromDom = (root) => {
+      const anchors = [];
+      if (root.matches && root.matches('a[href*="/status/"]')) anchors.push(root);
+      anchors.push(...root.querySelectorAll('a[href*="/status/"]'));
+      for (const a of anchors) {
+        const url = canonicalStatusUrl(a.getAttribute('href') || a.href);
+        if (url) return url;
+      }
+      return null;
+    };
+
+    for (const card of quoteCards) {
+      // Current X: the quote card is a div[role=link] with no href; the
+      // target lives only in React props as link.pathname.
+      const reactLinkUrl = findReactLinkPath(card);
+      if (reactLinkUrl) return reactLinkUrl;
+
+      const domUrl = urlFromDom(card);
+      if (domUrl) return domUrl;
+
+      const reactQuotedUrl = findReactQuotedPermalink(card);
+      if (reactQuotedUrl) return reactQuotedUrl;
+    }
+
+    // Last resort for quote cards whose structure we did not recognise:
+    // ask the article's React props for the quoted status permalink.
+    const reactQuotedUrl = findReactQuotedPermalink(article);
+    if (reactQuotedUrl) return reactQuotedUrl;
+
+    // Legacy fallback: a status anchor inside the article that is not the
+    // main tweet's own timestamp link.
     const mainTimeEl = article.querySelector('time');
     const mainTimeLink = mainTimeEl ? mainTimeEl.closest('a') : null;
-    for (const a of anchors) {
-      // Skip the main tweet's own timestamp link
+    for (const a of article.querySelectorAll('a[href*="/status/"]')) {
       if (mainTimeLink && a === mainTimeLink) continue;
-      // Must be a tweet card (role="link" or contains tweetText)
-      const isCard = a.getAttribute('role') === 'link' ||
-                     a.querySelector('[data-testid="tweetText"]');
-      if (!isCard) continue;
-      try {
-        const url = a.href.split('?')[0].replace('twitter.com', 'x.com');
-        if (/\/status\/\d+$/.test(url)) return url;
-      } catch { /* ignore */ }
+      if (isInsideQuote(a)) {
+        const url = canonicalStatusUrl(a.getAttribute('href') || a.href);
+        if (url) return url;
+      }
     }
     return null;
   };
