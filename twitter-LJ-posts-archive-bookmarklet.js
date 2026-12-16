@@ -463,8 +463,10 @@ javascript:(async () => {
     let text = mainParts.join('\n');
     if (quoteParts.length) {
       const quoteUrl = findQuotedTweetUrl(article);
-      const quotePrefix = quoteUrl ? quoteUrl + '\n' : '';
-      text += '\n' + quotePrefix + quoteParts.join('\n');
+      const quoteLines = ['Quote'];
+      if (quoteUrl) quoteLines.push(quoteUrl);
+      quoteLines.push(quoteParts.join('\n'));
+      text += '\n' + quoteLines.join('\n');
     }
 
     text = text.replace(/\b(Show|Read|See) more\b/gi, '').trim();

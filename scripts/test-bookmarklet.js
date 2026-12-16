@@ -236,8 +236,9 @@ const check = (output, alerts, file) => {
     ['own reply kept (Replying-to must not trip the repost filter)', '/ljupc0/status/222'],
     ['pinned own post kept ("Pinned" is not a repost)', '/ljupc0/status/888'],
     ['own quote post kept', '/ljupc0/status/666'],
+    ['quote marker precedes legacy quote link', '\nQuote\nhttps://x.com/quotedguy/status/777\nquoted text\n'],
     ['quote link preserved (46e6e79 regression)', 'https://x.com/quotedguy/status/777'],
-    ['anchorless quote card link recovered from React props', 'https://x.com/quotedguy/status/902'],
+    ['anchorless quote card link recovered from React props', '\nQuote\nhttps://x.com/quotedguy/status/902\n'],
     ['external t.co link expanded from React props', 'https://example.com/a/very/long/path?x=1'],
     ['link inside quoted tweet recovered in full', 'https://example.com/long/target'],
   ];
